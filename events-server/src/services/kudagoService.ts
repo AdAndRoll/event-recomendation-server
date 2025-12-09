@@ -15,9 +15,7 @@ export async function fetchAndSaveKudaGoEvents(pageSize = 50, maxPages = 5) {
           expand: "place",
           page_size: pageSize,
           page,
-          // actual_since оставляем, чтобы получать будущие события
-          // круглогодние события обычно имеют пустой dates и не фильтруются
-          actual_since: nowUnix,
+          actual_since: nowUnix, // будущие события
         },
       }
     );
