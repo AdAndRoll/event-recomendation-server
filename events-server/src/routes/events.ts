@@ -5,12 +5,13 @@ const router = Router();
 
 router.get("/sync", async (req, res) => {
   try {
-    // Получаем pageSize и maxPages из query, если нужно
+    // Получаем pageSize, maxPages и city из query
     const pageSize = parseInt(req.query.pageSize as string) || 20;
     const maxPages = parseInt(req.query.maxPages as string) || 5;
+    const citySlug = req.query.city as string | undefined; // slug города, например 'msk'
 
-    // fetchAndSaveKudaGoEvents теперь сразу сохраняет события в Supabase
-    const events = await fetchAndSaveKudaGoEvents(pageSize, maxPages);
+    // fetchAndSaveKudaGoEvents теперь принимает citySlug
+    const events = await fetchAndSaveKudaGoEvents(pageSize, maxPages, citySlug);
 
     if (!events || events.length === 0) {
       return res.status(404).json({ message: "No events found to sync" });

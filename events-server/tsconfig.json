@@ -11,10 +11,7 @@
     "skipLibCheck": true,
     "sourceMap": true,
     "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
-    "types": [
-      "node"
-    ]
+    "exactOptionalPropertyTypes": true
   },
   "include": [
     "src"

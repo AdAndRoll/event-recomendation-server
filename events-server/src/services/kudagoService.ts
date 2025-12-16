@@ -1,34 +1,68 @@
 import axios from "axios";
 import { saveEventsToDB } from "./saveEvents";
 
-export async function fetchAndSaveKudaGoEvents(pageSize = 50, maxPages = 5) {
+export async function fetchAndSaveKudaGoEvents(pageSize = 50, maxPages = 5, citySlug?: string) {
   const allEvents: any[] = [];
-  const nowUnix = Math.floor(Date.now() / 1000); // текущий timestamp в секундах
 
-  for (let page = 1; page <= maxPages; page++) {
-    const response = await axios.get(
-      "https://kudago.com/public-api/v1.4/events/",
-      {
-        params: {
-          fields:
-            "id,title,dates,place,price,body_text,categories,location,is_free,site_url",
-          expand: "place",
-          page_size: pageSize,
-          page,
-          actual_since: nowUnix, // будущие события
-        },
+  if (citySlug) {
+    // Если указан город, загружаем только для него
+    console.log(`📍 Fetching events for city: ${citySlug}`);
+
+    for (let page = 1; page <= maxPages; page++) {
+      const response = await axios.get(
+        "https://kudago.com/public-api/v1.4/events/",
+        {
+          params: {
+            fields:
+              "id,title,dates,place,price,body_text,categories,location,is_free,site_url",
+            expand: "place",
+            location: citySlug,
+            page_size: pageSize,
+            page,
+          },
+        }
+      );
+
+      const events = response.data.results ?? [];
+      if (events.length === 0) break;
+
+      allEvents.push(...events);
+    }
+  } else {
+    // Если город не указан, загружаем для всех (первых 10 городов)
+    const locationsResponse = await axios.get("https://kudago.com/public-api/v1.4/locations/");
+    const locations = locationsResponse.data;
+
+    console.log(`🔍 Found ${locations.length} locations`);
+
+    for (const loc of locations.slice(0, 10)) {
+      console.log(`📍 Fetching events for ${loc.name} (${loc.slug})`);
+
+      for (let page = 1; page <= maxPages; page++) {
+        const response = await axios.get(
+          "https://kudago.com/public-api/v1.4/events/",
+          {
+            params: {
+              fields:
+                "id,title,dates,place,price,body_text,categories,location,is_free,site_url",
+              expand: "place",
+              location: loc.slug,
+              page_size: pageSize,
+              page,
+            },
+          }
+        );
+
+        const events = response.data.results ?? [];
+        if (events.length === 0) break;
+
+        allEvents.push(...events);
       }
-    );
-
-    const events = response.data.results ?? [];
-    if (events.length === 0) break; // больше событий нет
-
-    allEvents.push(...events);
+    }
   }
 
   console.log(`🔍 Total events fetched from API: ${allEvents.length}`);
 
-  // Сохраняем в БД (saveEventsToDB теперь обрабатывает круглогодние события)
   const saved = await saveEventsToDB(allEvents);
 
   return saved;

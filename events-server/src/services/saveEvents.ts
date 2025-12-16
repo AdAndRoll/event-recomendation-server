@@ -27,14 +27,18 @@ export async function saveEventsToDB(events: any[]) {
         }
       }
 
+      // Если цена не определена, ставим 0
+      if (priceMin === null) priceMin = 0;
+      if (priceMax === null) priceMax = 0;
+
       // Категория — первый элемент массива categories
       const category =
         Array.isArray(event.categories) && event.categories.length > 0
           ? event.categories[0].title || event.categories[0]
-          : null;
+          : "other"; // если нет категории, ставим "other"
 
       // Город
-      const city = event.location ?? null;
+      const city = typeof event.location === 'object' ? event.location.slug : event.location ?? null;
 
       // Дата
       const startDateISO = firstDate?.start
@@ -48,6 +52,11 @@ export async function saveEventsToDB(events: any[]) {
       const alwaysAvailable =
         !startDateISO || (endDateISO && new Date(endDateISO) < now);
 
+      // Venue and location
+      const venue = event.place && typeof event.place === 'object' ? event.place.title : event.place ?? null;
+      const location_lat = event.place && typeof event.place === 'object' ? event.place.coords?.lat : null;
+      const location_lon = event.place && typeof event.place === 'object' ? event.place.coords?.lon : null;
+
       return {
         external_id: event.id?.toString() ?? null,
         source: "kudago",
@@ -57,16 +66,16 @@ export async function saveEventsToDB(events: any[]) {
         price_min: priceMin,
         price_max: priceMax,
         city,
-        venue: event.place ?? null,
-        location_lat: null,
-        location_lon: null,
+        venue,
+        location_lat,
+        location_lon,
         start_date: startDateISO,
         end_date: endDateISO,
         always_available: alwaysAvailable,
         url: event.site_url ?? null,
       };
     })
-    .filter((e) => e.city && e.category && e.price_min !== null);
+    .filter((e) => e.city); // только требуем город
 
   if (mapped.length === 0) {
     console.log("⚠ No valid events to save after filtering");
