@@ -1,6 +1,8 @@
-# Recommendation Server — документация
+# Recommendation Server
 
-Backend-сервис для сбора событий из [KudaGo API](https://kudago.com/public-api/) и персонализированных рекомендаций пользователям. Данные хранятся в Supabase (PostgreSQL), аутентификация — через Supabase Auth.
+Backend для сбора городских мероприятий из [KudaGo API](https://kudago.com/public-api/) и выдачи персонализированных рекомендаций. Поверх классического гибридного ранжирования добавлен LLM-слой: извлечение сущностей (артисты/жанры/темы) и семантические эмбеддинги событий и пользователей.
+
+Исходный код сервера — в папке `events-server/`.
 
 ## Стек
 
@@ -8,55 +10,40 @@ Backend-сервис для сбора событий из [KudaGo API](https://
 |-----------|------------|
 | Runtime | Node.js + TypeScript |
 | HTTP-сервер | Express 5 |
-| База данных | Supabase (PostgreSQL) |
+| БД | Supabase (PostgreSQL) + расширение `pgvector` |
 | Внешний API | KudaGo Public API v1.4 |
+| LLM (сущности) | Ollama, модель `qwen2.5:3b` (локально) |
+| Эмбеддинги | `@xenova/transformers`, `Xenova/multilingual-e5-small` (384d) |
 
-Исходный код сервера находится в папке `events-server/`.
+## Сопутствующие документы
+
+| Файл | Что внутри |
+|------|------------|
+| `LLM_INTEGRATION.md` | Пошаговый журнал интеграции LLM, описание всех эндпоинтов и тест-команды |
+| `EXPERIMENT_RESULTS.md` | Методика и результаты офлайн-эксперимента (ablation, подбор весов, нормировка) |
+| `ОТЧЕТ_LLM.md` / `otchet.tex` | Учебный отчёт (Markdown и LaTeX для Overleaf) |
 
 ---
 
-## Что уже реализовано
+## Что реализовано
 
-### 1. Синхронизация событий (KudaGo → Supabase)
+### Базовый слой рекомендаций
+- Синхронизация событий KudaGo → `events` (upsert по `external_id`, без дублей).
+- Профиль пользователя (`display_name`, `city`, `interests`) и геолокация.
+- Взаимодействия (`view`, `click`, `like`, `dislike`, `bookmark`) → веса категорий в `user_preferences`.
+- Гибридный скоринг: категория, интересы, город, геолокация (Haversine), популярность, актуальность по времени, цена.
+- Аутентификация по JWT Supabase Auth.
 
-- Загрузка актуальных событий из KudaGo API по городам или одному городу.
-- Нормализация данных: категория, цена, координаты, даты, venue, URL.
-- Upsert в таблицу `events` по полю `external_id` (повторный sync не создаёт дубликаты).
+### LLM-слой
+- **Извлечение сущностей**: Ollama (`qwen2.5:3b`) разбирает текст события на `artists` / `genres` / `themes` → таблица `event_entities`.
+- **Предпочтения по сущностям**: при взаимодействиях обновляются веса в `user_entity_preferences`.
+- **Семантические эмбеддинги**: E5-вектор события (текст + сущности) → `event_embeddings` (`vector(384)`).
+- **Профиль пользователя как вектор**: поведенческий (среднее эмбеддингов лайков) либо холодный старт из интересов → `user_embeddings`.
+- **Итоговый скоринг**: `score = base + w_entity·z(S_entity) + w_sem·z(cos)` с per-user нормировкой компонент.
+- **Офлайн-оценка**: ablation (`baseline` / `entities` / `semantic` / `full`) и grid-search весов с метриками Precision/Recall/NDCG/HitRate/MRR.
 
-### 2. Профиль пользователя
-
-- Сохранение `display_name`, `city`, `interests` в таблицу `users`.
-- Поле `price_penalty` обновляется автоматически при взаимодействиях с платными событиями.
-
-### 3. Геолокация
-
-- Запись координат пользователя в `user_locations` для учёта расстояния до событий.
-
-### 4. Взаимодействия с событиями
-
-- Типы действий: `view`, `click`, `like`, `dislike`, `bookmark`.
-- Каждое действие сохраняется в `interactions`.
-- На основе действий обновляются веса категорий в `user_preferences`.
-- Like/dislike на платных событиях меняет `price_penalty` пользователя.
-
-### 5. Рекомендации
-
-Гибридный алгоритм ранжирования учитывает:
-
-- **Предпочтения по категориям** — накопленные веса из `user_preferences`.
-- **Интересы** — текстовое совпадение с названием и описанием события.
-- **Город** — фильтрация и бонус за совпадение города профиля.
-- **Геолокация** — бонус за близость (< 10 км / < 50 км), формула Haversine.
-- **Популярность** — агрегация всех взаимодействий по событию.
-- **Актуальность** — бонус за события «завтра», «на этой неделе», «в этом месяце».
-- **Цена** — бонус за бесплатные события, штраф за платные (с учётом `price_penalty`).
-- **Разнообразие** — топ-8 + 2 события из других категорий.
-
-### 6. Аутентификация
-
-- JWT-токен Supabase Auth в заголовке `Authorization: Bearer <token>`.
-- Защищённые маршруты: `/users/*`, `/location`, `/interactions`, `/recommendations`.
-- Публичный маршрут: `GET /events/sync`.
+### Результат эксперимента (city=ekb, K=10)
+Лучшая конфигурация — `zscore`, `w_entity=1.5`, `w_sem=6`: **NDCG@10 0.207 → 0.482 (+132%)**, **HitRate@10 = 1.0**. Подробности — в `EXPERIMENT_RESULTS.md`. Эти значения уже выставлены как дефолтные в проде.
 
 ---
 
@@ -65,286 +52,177 @@ Backend-сервис для сбора событий из [KudaGo API](https://
 ```
 events-server/
 ├── src/
-│   ├── index.ts                 # Точка входа, подключение роутов
-│   ├── db/supabase.ts           # Клиент Supabase
-│   ├── middlewares/auth.ts      # Проверка JWT
-│   ├── routes/
-│   │   ├── events.ts            # Синхронизация событий
-│   │   ├── users.ts             # Профиль пользователя
-│   │   ├── location.ts          # Геолокация
-│   │   ├── interactions.ts      # Взаимодействия
-│   │   └── recommendations.ts   # Рекомендации
+│   ├── index.ts                     # Точка входа, роуты
+│   ├── db/supabase.ts               # Клиент Supabase
+│   ├── config/llm.ts                # Конфиг LLM + веса/нормировка скоринга
+│   ├── middlewares/auth.ts          # Проверка JWT
+│   ├── routes/                      # events, users, location, interactions, recommendations
 │   ├── services/
-│   │   ├── kudagoService.ts     # Загрузка из KudaGo
-│   │   └── saveEvents.ts        # Сохранение в БД
-│   └── types/express.d.ts       # Типизация req.user
-├── package.json
-└── tsconfig.json
+│   │   ├── kudagoService.ts / saveEvents.ts
+│   │   ├── entityExtractionService.ts   # Промпт + парсинг сущностей
+│   │   ├── embeddingService.ts          # E5-эмбеддинги
+│   │   ├── saveEventEntities.ts / saveEventEmbeddings.ts
+│   │   ├── processEventEntities.ts / processEventEmbeddings.ts
+│   │   └── recommendationScoringService.ts  # cosine, S_entity, нормировка, профиль
+│   └── scripts/                     # см. раздел «Скрипты»
+├── supabase/
+│   ├── 001_llm_schema.sql           # Таблицы LLM + pgvector
+│   └── 002_llm_rls_fix.sql          # RLS-политики для service_role
+└── package.json
 ```
 
 ---
 
-## Требования к базе данных (Supabase)
+## База данных (Supabase)
 
-Сервис ожидает следующие таблицы:
+Базовые таблицы: `events`, `users`, `user_locations`, `interactions`, `user_preferences`.
+
+LLM-таблицы (создаются миграцией `supabase/001_llm_schema.sql`):
 
 | Таблица | Назначение |
 |---------|------------|
-| `events` | События из KudaGo (`external_id` — уникальный ключ) |
-| `users` | Профили (`id` = UUID из Supabase Auth) |
-| `user_locations` | История координат пользователя |
-| `interactions` | Действия пользователя с событиями |
-| `user_preferences` | Веса предпочтений по категориям |
+| `event_entities` | Сущности события (`entity_type` ∈ artist/genre/theme, `confidence`) |
+| `user_entity_preferences` | Веса предпочтений пользователя по сущностям |
+| `event_embeddings` | Векторы событий `vector(384)` |
+| `user_embeddings` | Профильные векторы пользователей |
 
-Поля таблицы `events`, которые заполняет сервер: `external_id`, `source`, `title`, `description`, `category`, `price_min`, `price_max`, `city`, `venue`, `location_lat`, `location_lon`, `start_date`, `end_date`, `always_available`, `url`.
+> Применить миграции: SQL Editor в Supabase Dashboard → выполнить `001_llm_schema.sql`, затем `002_llm_rls_fix.sql`. Сервер работает под `service_role` и обходит RLS; политики закрывают прямой доступ с клиентских ключей.
 
 ---
 
 ## Настройка и запуск
 
-### 1. Переменные окружения
-
-Создайте файл `events-server/.env`:
+### 1. Переменные окружения (`events-server/.env`)
 
 ```env
+# Supabase
 SUPABASE_URL=https://your-project.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
 PORT=3000
+
+# Ollama / LLM
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=qwen2.5:3b
+ENTITY_EXTRACTION_ENABLED=true
+OLLAMA_REQUEST_DELAY_MS=200
+
+# Эмбеддинги
+EMBEDDING_MODEL=Xenova/multilingual-e5-small
+
+# Скоринг (подобрано офлайн, см. EXPERIMENT_RESULTS.md §11)
+SCORING_NORM_MODE=zscore
+SCORING_W_ENTITY=1.5
+SCORING_W_SEM=6.0
+
+# Dev: выдача JWT без пароля через POST /auth/dev-token
+ALLOW_DEV_LOGIN=false
 ```
 
-> `SUPABASE_SERVICE_ROLE_KEY` — секретный ключ с полным доступом к БД. Не публикуйте его и не используйте на клиенте.
+### 2. Ollama (для извлечения сущностей)
 
-### 2. Установка зависимостей
+```bash
+# установить с https://ollama.com, затем
+ollama pull qwen2.5:3b
+```
+
+### 3. Установка и запуск
 
 ```bash
 cd events-server
 npm install
+
+npm run dev      # разработка (ts-node)
+# или
+npm run build && npm start   # прод
 ```
 
-### 3. Запуск
-
-```bash
-cd events-server
-
-# Режим разработки (TypeScript напрямую)
-npm run dev
-
-# Продакшен
-npm run build
-npm start
-```
-
-Сервер по умолчанию слушает порт **3000**. Проверка: `GET http://localhost:3000/` → `"Server is running!"`.
+Сервер слушает порт **3000**. Первый запрос на эмбеддинг скачивает модель E5 (один раз, далее кэш).
 
 ---
 
 ## API
 
-Базовый URL: `http://localhost:3000`
+Все защищённые маршруты требуют заголовок `Authorization: Bearer <supabase_jwt>`.
 
-### Проверка работы
+### Базовые
+| Метод | URL | Описание |
+|-------|-----|----------|
+| GET | `/events/sync?city=msk&pageSize=20&maxPages=5` | Синхронизация из KudaGo (без auth) |
+| POST | `/users/profile` | Профиль (`display_name`, `city`, `interests`) |
+| POST | `/location` | Координаты пользователя |
+| POST | `/interactions` | Действие (`event_id`, `action_type`) |
+| GET | `/recommendations?city=msk&limit=10&debug=true` | Рекомендации (`debug` → разбивка score) |
 
-```http
-GET /
-```
+### LLM
+| Метод | URL | Описание |
+|-------|-----|----------|
+| GET | `/events/llm/health` | Доступность Ollama и модели |
+| POST | `/events/llm/extract` | Тест извлечения сущностей без БД |
+| POST | `/events/llm/process?limit=5&city=ekb` | Извлечь сущности пакетно |
+| GET | `/events/llm/embedding/health` | Проверка embedding-модели |
+| POST | `/events/llm/embed/process?limit=5&city=ekb` | Сгенерировать эмбеддинги пакетно |
+| GET/POST | `/events/:id/entities` · `/entities/extract` | Сущности одного события |
+| GET/POST | `/events/:id/embedding` · `/embedding/create` | Эмбеддинг одного события |
+| GET | `/interactions/entity-preferences` | Предпочтения пользователя по сущностям |
+| GET/POST | `/users/embedding` · `/embedding/refresh` | Профильный вектор пользователя |
 
-### Синхронизация событий (без авторизации)
-
-```http
-GET /events/sync?pageSize=20&maxPages=5&city=msk
-```
-
-| Параметр | По умолчанию | Описание |
-|----------|--------------|----------|
-| `pageSize` | 20 | Событий на страницу KudaGo API |
-| `maxPages` | 5 | Максимум страниц на город |
-| `city` | — | Slug города (`msk`, `spb`, `nsk` и т.д.). Без параметра — все города (до 1000 событий) |
-
-**Пример ответа:**
-
-```json
-{
-  "message": "Events synced successfully",
-  "count": 87
-}
-```
-
-**Популярные slug городов KudaGo:** `msk`, `spb`, `nsk`, `ekb`, `kzn`, `nnovgorod`.
+> Подробные примеры запросов (PowerShell/curl) и форматы ответов — в `LLM_INTEGRATION.md`.
 
 ---
 
-### Профиль пользователя
+## Скрипты (офлайн, не меняют боевые данные кроме seed)
 
-```http
-POST /users/profile
-Authorization: Bearer <supabase_jwt>
-Content-Type: application/json
+Запуск из `events-server/`:
 
-{
-  "display_name": "Иван",
-  "city": "Moscow",
-  "interests": ["джаз", "театр", "выставки"]
-}
-```
+| Команда | Назначение |
+|---------|------------|
+| `npm run seed:experiment -- --city=ekb --users=6 --likes=3` | Сгенерировать тестовых пользователей и лайки (группировка по `venue`) |
+| `npx ts-node src/scripts/embedCity.ts ekb 100` | Догенерировать эмбеддинги событиям города |
+| `npx ts-node src/scripts/entitiesCity.ts ekb 100` | Извлечь сущности всем событиям города |
+| `npx ts-node src/scripts/reembedCity.ts ekb` | Принудительно пересоздать эмбеддинги (с учётом сущностей) |
+| `npm run eval:recommendations -- --city=ekb --k=10` | Ablation: baseline/entities/semantic/full |
+| `npm run tune:weights -- --city=ekb --k=10 --metric=ndcg --norm=all` | Grid-search весов и режима нормировки |
 
-Поддерживаемые значения `city` для маппинга в рекомендациях: `Moscow`, `Saint Petersburg`, `Nizhny Novgorod`, `Ekaterinburg`, `Kazan`, `Novosibirsk`.
-
----
-
-### Геолокация
-
-```http
-POST /location
-Authorization: Bearer <supabase_jwt>
-Content-Type: application/json
-
-{
-  "lat": 55.7558,
-  "lon": 37.6173
-}
-```
+Логика оценки вынесена в `src/scripts/lib/offlineEval.ts` и переиспользует ту же нормировку, что и прод (`recommendationScoringService.normalizeScores`).
 
 ---
 
-### Взаимодействие с событием
-
-```http
-POST /interactions
-Authorization: Bearer <supabase_jwt>
-Content-Type: application/json
-
-{
-  "event_id": "uuid-события-из-таблицы-events",
-  "action_type": "like"
-}
-```
-
-| `action_type` | Вес для предпочтений |
-|---------------|----------------------|
-| `view` | +0.1 |
-| `click` | +0.2 |
-| `bookmark` | +0.5 |
-| `like` | +1 |
-| `dislike` | −1 |
-
-При повторной записи того же взаимодействия (нарушение unique constraint) сервер вернёт `"Interaction already exists"`.
-
----
-
-### Рекомендации
-
-```http
-GET /recommendations?limit=10&city=msk
-Authorization: Bearer <supabase_jwt>
-```
-
-| Параметр | По умолчанию | Описание |
-|----------|--------------|----------|
-| `limit` | 10 | Количество рекомендаций |
-| `city` | — | Фильтр по slug города; если не указан — берётся город из профиля |
-
-**Пример ответа:**
-
-```json
-{
-  "recommendations": [
-    {
-      "id": "...",
-      "title": "Концерт ...",
-      "category": "concert",
-      "city": "msk",
-      "price_min": 0,
-      "score": 12.5,
-      "...": "остальные поля события"
-    }
-  ]
-}
-```
-
-Поле `score` — итоговый балл ранжирования (чем выше, тем релевантнее).
-
----
-
-## Типичный сценарий использования
+## Поток работы
 
 ```mermaid
 sequenceDiagram
     participant Admin
     participant Server
     participant KudaGo
+    participant Ollama
     participant Supabase
     participant Client
 
-    Admin->>Server: GET /events/sync?city=msk
-    Server->>KudaGo: Загрузка событий
+    Admin->>Server: GET /events/sync
+    Server->>KudaGo: события
     Server->>Supabase: upsert events
+    Admin->>Server: /events/llm/process + /embed/process
+    Server->>Ollama: извлечение сущностей
+    Server->>Supabase: event_entities, event_embeddings
 
-    Client->>Supabase: Регистрация / вход (Supabase Auth)
-    Client->>Server: POST /users/profile (JWT)
-    Client->>Server: POST /location (JWT)
-    Client->>Server: POST /interactions (JWT)
-    Server->>Supabase: interactions + user_preferences
-
+    Client->>Supabase: вход (Auth) → JWT
+    Client->>Server: профиль / интересы / interactions (JWT)
+    Server->>Supabase: user_preferences, user_entity_preferences, user_embeddings
     Client->>Server: GET /recommendations (JWT)
-    Server->>Supabase: events, preferences, locations
-    Server->>Client: Отсортированный список событий
-```
-
-1. **Администратор** запускает `GET /events/sync` для наполнения базы событиями.
-2. **Клиент** регистрируется через Supabase Auth и получает JWT.
-3. **Клиент** отправляет профиль и (опционально) геолокацию.
-4. **Клиент** фиксирует просмотры, лайки и другие действия через `POST /interactions`.
-5. **Клиент** запрашивает `GET /recommendations` — сервер возвращает персонализированный список.
-
----
-
-## Получение JWT для тестирования
-
-Токен выдаёт Supabase Auth при регистрации или входе пользователя. Пример через Supabase JS SDK на клиенте:
-
-```javascript
-const { data, error } = await supabase.auth.signInWithPassword({
-  email: 'user@example.com',
-  password: 'password',
-});
-const token = data.session.access_token;
-// Используйте: Authorization: Bearer <token>
-```
-
-Для ручного тестирования можно использовать Supabase Dashboard → Authentication → Users или curl с anon key через Supabase Auth REST API.
-
----
-
-## Пример curl-запросов
-
-```bash
-# Синхронизация событий Москвы
-curl "http://localhost:3000/events/sync?city=msk&pageSize=50&maxPages=3"
-
-# Сохранение профиля
-curl -X POST http://localhost:3000/users/profile \
-  -H "Authorization: Bearer YOUR_JWT" \
-  -H "Content-Type: application/json" \
-  -d '{"display_name":"Test","city":"Moscow","interests":["концерт","театр"]}'
-
-# Лайк события
-curl -X POST http://localhost:3000/interactions \
-  -H "Authorization: Bearer YOUR_JWT" \
-  -H "Content-Type: application/json" \
-  -d '{"event_id":"EVENT_UUID","action_type":"like"}'
-
-# Рекомендации
-curl "http://localhost:3000/recommendations?limit=5" \
-  -H "Authorization: Bearer YOUR_JWT"
+    Server->>Client: персонализированный список
 ```
 
 ---
 
-## Что пока не реализовано
+## Что дальше (план доработки)
 
-- CRUD для событий напрямую (только sync из KudaGo).
-- Эндпоинт получения списка событий / одного события.
-- Пагинация и фильтры в `/recommendations` (кроме `limit` и `city`).
-- Swagger / OpenAPI документация.
-- Тесты.
-- CI/CD и Docker.
+**Алгоритм / качество**
+- Расширить датасет (больше городов и пользователей) и перепроверить подобранные веса — текущая выборка мала (7 пользователей с holdout, 50 событий).
+- Выборочно проверить качество извлечения сущностей `qwen2.5:3b` на ложные срабатывания.
+- Индекс `ivfflat` для `event_embeddings` при росте числа эмбеддингов (поиск ближайших соседей вместо полного перебора).
+- Экспорт результатов оценки в CSV и сравнение по нескольким `K` (5/10/20).
+
+**Сервис / инфраструктура**
+- Эндпоинты чтения событий (список / одно событие), пагинация и фильтры в `/recommendations`.
+- Вынести запуск пакетной обработки сущностей/эмбеддингов в фоновую задачу (по расписанию после sync).
+- Swagger / OpenAPI, тесты, CI/CD и Docker.
