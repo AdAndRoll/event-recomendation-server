@@ -1,0 +1,100 @@
+import { generateWithOllama } from "./ollamaService";
+import type {
+  EntityType,
+  EventEntityRow,
+  EventId,
+  ExtractedEntities,
+} from "../types/entities";
+
+const ENTITY_TYPES: EntityType[] = ["artist", "genre", "theme"];
+
+function normalizeEntityName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function parseStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map(normalizeEntityName)
+    .filter((item) => item.length > 0);
+}
+
+export function parseExtractedEntities(raw: string): ExtractedEntities {
+  const jsonMatch = raw.match(/\{[\s\S]*\}/);
+  if (!jsonMatch) {
+    throw new Error("LLM response does not contain JSON object");
+  }
+
+  const parsed = JSON.parse(jsonMatch[0]) as Partial<ExtractedEntities>;
+
+  return {
+    artists: parseStringArray(parsed.artists),
+    genres: parseStringArray(parsed.genres),
+    themes: parseStringArray(parsed.themes),
+  };
+}
+
+function buildExtractionPrompt(title: string, description: string): string {
+  const text = [title, description].filter(Boolean).join(". ");
+
+  return `Ты — система извлечения сущностей из описаний городских мероприятий.
+Верни ТОЛЬКО валидный JSON без markdown и пояснений.
+
+Поля:
+- artists: исполнители, группы, режиссёры, ведущие, спикеры
+- genres: музыкальные и культурные жанры (джаз, рок, stand-up, театр)
+- themes: тематические теги (детям, благотворительность, open air)
+
+Если сущность не найдена — верни пустой массив.
+Не выдумывай имена, которых нет в тексте.
+
+Пример:
+{"artists":["ария"],"genres":["heavy metal"],"themes":["концерт"]}
+
+Текст мероприятия:
+${text}`;
+}
+
+export async function extractEntitiesFromText(
+  title: string,
+  description: string
+): Promise<ExtractedEntities> {
+  const prompt = buildExtractionPrompt(title, description ?? "");
+  const raw = await generateWithOllama(prompt);
+  return parseExtractedEntities(raw);
+}
+
+export function entitiesToRows(
+  eventId: EventId,
+  extracted: ExtractedEntities,
+  confidence = 1.0
+): EventEntityRow[] {
+  const rows: EventEntityRow[] = [];
+  const mapping: { key: keyof ExtractedEntities; type: EntityType }[] = [
+    { key: "artists", type: "artist" },
+    { key: "genres", type: "genre" },
+    { key: "themes", type: "theme" },
+  ];
+
+  for (const { key, type } of mapping) {
+    const seen = new Set<string>();
+    for (const name of extracted[key]) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      rows.push({
+        event_id: eventId,
+        entity_name: name,
+        entity_type: type,
+        confidence,
+        source: "llm",
+      });
+    }
+  }
+
+  return rows;
+}
+
+export function isValidEntityType(value: string): value is EntityType {
+  return ENTITY_TYPES.includes(value as EntityType);
+}

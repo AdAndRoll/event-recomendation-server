@@ -5,7 +5,10 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
-    "dev": "ts-node src/index.ts"
+    "dev": "ts-node src/index.ts",
+    "eval:recommendations": "ts-node src/scripts/evaluateRecommendations.ts",
+    "tune:weights": "ts-node src/scripts/tuneWeights.ts",
+    "seed:experiment": "ts-node src/scripts/seedExperimentData.ts"
   },
   "keywords": [],
   "author": "",
@@ -13,6 +16,7 @@
   "description": "",
   "dependencies": {
     "@supabase/supabase-js": "^2.87.0",
+    "@xenova/transformers": "^2.17.2",
     "axios": "^1.13.2",
     "dotenv": "^17.2.3",
     "express": "^5.2.1"

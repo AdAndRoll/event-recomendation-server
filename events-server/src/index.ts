@@ -16,12 +16,14 @@ import usersRouter from "./routes/users";
 import locationRouter from "./routes/location";
 import interactionsRouter from "./routes/interactions";
 import recommendationsRouter from "./routes/recommendations";
+import authRouter from "./routes/auth";
 
 app.use("/events", eventsRouter);
 app.use("/users", usersRouter);
 app.use("/location", locationRouter);
 app.use("/interactions", interactionsRouter);
 app.use("/recommendations", recommendationsRouter);
+app.use("/auth", authRouter);
 
 const PORT = process.env.PORT || 3000;
 

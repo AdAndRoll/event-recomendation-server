@@ -3,6 +3,17 @@
 import { Router } from "express";
 import { supabase } from "../db/supabase";
 import { authMiddleware } from "../middlewares/auth";
+import {
+  computeEntityScore,
+  cosineSimilarity,
+  getOrCreateUserProfileEmbedding,
+  loadEventEmbeddingsMap,
+  loadEventEntitiesMap,
+  loadUserEntityWeights,
+  normalizeScores,
+  SCORING_NORM_MODE,
+  SCORING_WEIGHTS,
+} from "../services/recommendationScoringService";
 
 const router = Router();
 
@@ -20,6 +31,7 @@ router.get("/", authMiddleware, async (req, res) => {
 
     const limit = parseInt(req.query.limit as string) || 10;
     const cityFilter = req.query.city as string;
+    const debug = req.query.debug === "true";
 
     // 1. Получаем предпочтения пользователя
     const { data: preferences, error: prefError } = await supabase
@@ -34,7 +46,7 @@ router.get("/", authMiddleware, async (req, res) => {
       .from("users")
       .select("city, interests, price_penalty")
       .eq("id", userId)
-      .single();
+      .maybeSingle();
 
     if (userError) throw userError;
 
@@ -50,7 +62,7 @@ router.get("/", authMiddleware, async (req, res) => {
       // добавь больше по необходимости
     };
 
-    const userCitySlug = user.city ? citySlugMap[user.city] : null;
+    const userCitySlug = user?.city ? citySlugMap[user.city] : null;
 
     // 3. Получаем последнюю локацию пользователя
     const { data: location, error: locError } = await supabase
@@ -106,63 +118,76 @@ router.get("/", authMiddleware, async (req, res) => {
 
     const userInteractions = userInts || [];
 
-    // Категории, которые пользователь лайкнул
-    const userLikedCategories = [...new Set(userInteractions.filter((int: any) => int.action_type === 'like').map((int: any) => {
-      const event = events.find(e => e.id === int.event_id);
-      return event?.category;
-    }).filter(Boolean))];
+    // 6a. LLM-факторы: веса сущностей, сущности и эмбеддинги событий
+    const candidateEventIds = events.map((e) => e.id);
 
-    // Рассчитываем score для всех событий, с бонусом за лайкнутые категории
-    const recommendations = events.map(event => {
-      let score = 0;
+    const [userEntityWeights, eventEntitiesMap, eventEmbeddingsMap, userProfile] =
+      await Promise.all([
+        loadUserEntityWeights(userId),
+        loadEventEntitiesMap(candidateEventIds),
+        loadEventEmbeddingsMap(candidateEventIds),
+        getOrCreateUserProfileEmbedding(
+          userId,
+          userInteractions,
+          user?.interests
+        ),
+      ]);
+
+    // Проход 1: считаем base-скоринг и сырые LLM-компоненты (S_entity, cos) по каждому событию.
+    // LLM-компоненты нормируются по множеству кандидатов (см. EXPERIMENT_RESULTS.md §11),
+    // поэтому итоговый score считается во втором проходе.
+    const scored = events.map(event => {
+      let base = 0;
 
       // Category preference bonus
       const pref = preferences?.find(p => p.category === event.category);
       if (pref) {
         if (pref.weight > 0) {
-          score += pref.weight * 2; // Бонус за положительные предпочтения
+          base += pref.weight * 2; // Бонус за положительные предпочтения
         } else {
-          score -= 5; // Штраф за отрицательные предпочтения (дизлайк)
+          base -= 5; // Штраф за отрицательные предпочтения (дизлайк)
           if (Math.random() < 0.1) { // 10% шанс показать дизлайкнутую категорию
-            score += 8;
+            base += 8;
           }
         }
       } else {
-        score += 0.5; // Маленький бонус для новых категорий
+        base += 0.5; // Маленький бонус для новых категорий
       }
 
-      // Content-based: интересы (простой текстовый поиск)
+      // Content-based: интересы (простой текстовый поиск) — baseline S_int
       const interests: string[] = (user?.interests as string[]) || [];
       const eventText = `${event.title} ${event.description}`.toLowerCase();
       const matchingInterests = interests.filter((interest: string) =>
         eventText.includes(interest.toLowerCase())
       );
-      score += matchingInterests.length * 1.5;
+      const interestScore = matchingInterests.length * 1.5;
+      base += interestScore;
 
       // City-based: бонус за совпадение города
       if (user?.city && event.city) {
         if (user.city.toLowerCase() === event.city.toLowerCase()) {
-          score += 1; // Полное совпадение
+          base += 1; // Полное совпадение
         } else if ((user.city.toLowerCase().includes('moscow') || user.city.toLowerCase().includes('москва')) && event.city === 'spb') {
-          score += 0.5; // Близкие города (Москва и СПб)
+          base += 0.5; // Близкие города (Москва и СПб)
         }
       }
 
       // Location-based: расстояние (если есть локация)
       if (location && event.location_lat && event.location_lon) {
         const distance = getDistance(location.lat, location.lon, event.location_lat, event.location_lon);
-        if (distance < 10) score += 2; // Бонус за близость (<10 км)
-        else if (distance < 50) score += 1;
+        if (distance < 10) base += 2; // Бонус за близость (<10 км)
+        else if (distance < 50) base += 1;
       }
 
       // Popularity-based: для холодного старта
-      score += (popularityMap[event.id] || 0) * 0.5;
+      const popularityScore = (popularityMap[event.id] || 0) * 0.5;
+      base += popularityScore;
 
       // Time-based: бонус за актуальность (ближайшие события, но не сегодня)
       const daysUntilStart = (new Date(event.start_date).getTime() - Date.now()) / (1000 * 60 * 60 * 24);
-      if (daysUntilStart >= 1 && daysUntilStart < 2) score += 3; // Завтра
-      else if (daysUntilStart < 7) score += 2; // Эта неделя
-      else if (daysUntilStart < 30) score += 1; // Этот месяц
+      if (daysUntilStart >= 1 && daysUntilStart < 2) base += 3; // Завтра
+      else if (daysUntilStart < 7) base += 2; // Эта неделя
+      else if (daysUntilStart < 30) base += 1; // Этот месяц
 
       // Price bonus: бонус за бесплатные, штраф за дорогие
       let priceBonus = 0;
@@ -171,18 +196,90 @@ router.get("/", authMiddleware, async (req, res) => {
       } else {
         priceBonus -= (user?.price_penalty ?? 0.5); // Штраф из профиля пользователя
       }
-      score += priceBonus;
+      base += priceBonus;
 
-      return { ...event, score };
+      // LLM S_entity (сырое): предпочтения по артистам/жанрам/темам
+      const entityRaw = computeEntityScore(
+        eventEntitiesMap.get(event.id),
+        userEntityWeights
+      );
+
+      // LLM S_sem (сырое): косинусная близость профиля и эмбеддинга события
+      let cosRaw = 0;
+      if (userProfile.embedding) {
+        const eventEmbedding = eventEmbeddingsMap.get(event.id);
+        if (eventEmbedding) {
+          cosRaw = cosineSimilarity(userProfile.embedding, eventEmbedding);
+        }
+      }
+
+      return {
+        event,
+        base,
+        entityRaw,
+        cosRaw,
+        interestScore,
+        popularityScore,
+        priceBonus,
+      };
     });
 
-    // 7. Добавляем разнообразие: топ 8 + 2 из других категорий
-    const top = recommendations.slice(0, 8);
+    // Проход 2: нормируем LLM-компоненты по кандидатам и собираем итоговый score
+    // score = base + w_entity · norm(S_entity) + w_sem · norm(cos)
+    const entityNorm = normalizeScores(scored.map(s => s.entityRaw), SCORING_NORM_MODE);
+    const cosNorm = normalizeScores(scored.map(s => s.cosRaw), SCORING_NORM_MODE);
+
+    const recommendations = scored.map((s, index) => {
+      const entityScore = SCORING_WEIGHTS.wEntity * entityNorm[index]!;
+      const semanticScore = SCORING_WEIGHTS.wSem * cosNorm[index]!;
+      const score = s.base + entityScore + semanticScore;
+
+      if (debug) {
+        return {
+          ...s.event,
+          score,
+          scoreBreakdown: {
+            base: s.base,
+            interest: s.interestScore,
+            entity: entityScore,
+            entityRaw: s.entityRaw,
+            semantic: semanticScore,
+            cosRaw: s.cosRaw,
+            popularity: s.popularityScore,
+            price: s.priceBonus,
+          },
+        };
+      }
+
+      return { ...s.event, score };
+    });
+
+    // 7. Сначала сортируем по score, затем добавляем небольшое разнообразие
+    const sortedRecommendations = [...recommendations].sort((a, b) => b.score - a.score);
+    const top = sortedRecommendations.slice(0, 8);
     const otherCategories = ['tour', 'theater', 'party', 'festival', 'movie', 'sport'];
-    const diverse = recommendations.filter(e => otherCategories.includes(e.category) && !top.some(t => t.id === e.id)).slice(0, 2);
+    const diverse = sortedRecommendations.filter(e => otherCategories.includes(e.category) && !top.some(t => t.id === e.id)).slice(0, 2);
     const finalRecommendations = [...top, ...diverse].sort((a, b) => b.score - a.score).slice(0, limit);
 
-    res.json({ recommendations: finalRecommendations });
+    res.json({
+      recommendations: finalRecommendations,
+      ...(debug
+        ? {
+            candidateStats: {
+              total: events.length,
+              withEntities: eventEntitiesMap.size,
+              withEmbeddings: eventEmbeddingsMap.size,
+              hasUserProfileEmbedding: Boolean(userProfile.embedding),
+              userProfileSource: userProfile.source,
+              scoring: {
+                normMode: SCORING_NORM_MODE,
+                wEntity: SCORING_WEIGHTS.wEntity,
+                wSem: SCORING_WEIGHTS.wSem,
+              },
+            },
+          }
+        : {}),
+    });
   } catch (err) {
     console.error("❌ Recommendations failed:", err);
     res.status(500).json({ error: "Failed to get recommendations" });
