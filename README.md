@@ -226,3 +226,71 @@ sequenceDiagram
 - Эндпоинты чтения событий (список / одно событие), пагинация и фильтры в `/recommendations`.
 - Вынести запуск пакетной обработки сущностей/эмбеддингов в фоновую задачу (по расписанию после sync).
 - Swagger / OpenAPI, тесты, CI/CD и Docker.
+
+---
+
+## Литература для продолжения планов
+
+Что читать дальше по направлениям из раздела «Что дальше».
+
+### Рекомендательные системы и оценка
+
+1. **Ricci F., Rokach L., Shapira B.** *Recommender Systems Handbook*. Springer.  
+   Гибридные модели, cold start, score fusion.
+2. **Aggarwal C. C.** *Recommender Systems: The Textbook*. Springer, 2016.  
+   Ranking, collaborative/content-based, evaluation.
+3. **Järvelin K., Kekäläinen J.** *Cumulated gain-based evaluation of IR techniques*. ACM TOIS, 2002.  
+   Первоисточник NDCG.
+4. **Gunawardana A., Shani G.** *A Survey of Accuracy Evaluation Metrics of Recommendation Tasks*. JMLR, 2009.  
+   Precision / Recall / MRR / HitRate, выбор метрик и `K`.
+
+### Эмбеддинги и векторный поиск
+
+5. **Wang L. et al.** *Multilingual E5 Text Embeddings: A Technical Report*. arXiv:2402.05672, 2024.  
+   Модель, которую использует проект (`passage:` / `query:`).
+6. **Reimers N., Gurevych I.** *Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks*. EMNLP, 2019.  
+   Dense embeddings для сходства текстов.
+7. **Johnson J., Douze M., Jégou H.** *Billion-scale similarity search with GPUs*. IEEE TBD, 2019.  
+   FAISS / IVF / ANN — теория под индекс `ivfflat`.
+8. **Документация pgvector** — https://github.com/pgvector/pgvector  
+   IVFFlat vs HNSW, косинусная близость.
+
+### LLM и извлечение сущностей
+
+9. **Qwen Team.** *Qwen2.5 Technical Report*. arXiv:2412.15115, 2024.
+10. **Li J. et al.** *A Survey on Deep Learning for Named Entity Recognition*. IEEE TKDE, 2022.
+11. **Wei J. et al.** *Chain-of-Thought Prompting Elicits Reasoning in Large Language Models*. NeurIPS, 2022.  
+    Если дорабатывать промпт извлечения сущностей.
+
+### Нормировка и слияние сигналов
+
+12. **Liu T.-Y.** *Learning to Rank for Information Retrieval*. Foundations and Trends, 2009.  
+    Теория score fusion / ranking.
+13. **Burke R.** *Hybrid recommender systems: Survey and experiments*. UMUAI, 2002.
+
+### Инженерия (воркеры, API, CI)
+
+14. **Newman S.** *Building Microservices*. O’Reilly.  
+    Фоновые воркеры, очереди, разделение sync / LLM-обработки.
+15. **Martin R.** *Clean Architecture* / *Clean Code* — если выносить LLM-пайплайн в отдельный сервис.
+16. Практика: [OpenAPI / Swagger](https://swagger.io/specification/), [Docker Get Started](https://docs.docker.com/get-started/), [GitHub Actions](https://docs.github.com/en/actions), Jest/Vitest для API-тестов.
+
+### Онлайн-ресурсы
+
+| Тема | Ресурс |
+|------|--------|
+| Offline eval recsys | Microsoft Recommenders (GitHub), раздел Evaluation |
+| Supabase + pgvector | Supabase docs → Vector / AI |
+| Ollama | https://ollama.com |
+| Transformers.js / Xenova | Hugging Face Transformers.js docs |
+
+### Что открыть под конкретный план
+
+| План | Литература |
+|------|------------|
+| Расширить датасет и перепроверить веса | [1], [4], [12] |
+| Проверить качество сущностей | [9], [10], [11] |
+| Индекс `ivfflat` | [7], [8] |
+| Метрики при `K=5/10/20`, CSV | [3], [4] |
+| Фоновая обработка после sync | [14] |
+| Swagger / тесты / Docker / CI | [16] |
