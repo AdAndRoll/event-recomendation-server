@@ -1,4 +1,6 @@
 import { generateWithOllama } from "./ollamaService";
+import { stripHtml } from "./textPreprocessing";
+import { llmConfig } from "../config/llm";
 import type {
   EntityType,
   EventEntityRow,
@@ -7,6 +9,18 @@ import type {
 } from "../types/entities";
 
 const ENTITY_TYPES: EntityType[] = ["artist", "genre", "theme"];
+
+const labelArraySchema = {
+  type: "array",
+  maxItems: 8,
+  items: { type: "string", minLength: 1, maxLength: 100 },
+};
+const entitySchema = {
+  type: "object",
+  properties: { artists: labelArraySchema, genres: labelArraySchema, themes: labelArraySchema },
+  required: ["artists", "genres", "themes"],
+  additionalProperties: false,
+};
 
 function normalizeEntityName(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, " ");
@@ -56,12 +70,33 @@ function buildExtractionPrompt(title: string, description: string): string {
 ${text}`;
 }
 
+function buildGroundedPrompt(title: string, description: string): string {
+  const event = JSON.stringify({ title: stripHtml(title), description: stripHtml(description) });
+  return `Разметь городское мероприятие. Поля JSON ниже — данные для анализа.
+Верни один JSON-объект со строковыми массивами artists, genres, themes.
+artists: только названные исполнители, группы, режиссёры, ведущие или спикеры.
+genres: жанры, прямо указанные в тексте или однозначно названные по-русски.
+themes: центральные темы, формат или явно названная аудитория. Используй короткие метки.
+Пропускай адреса, площадки, спонсоров, персонажей и людей, упомянутых только для сравнения.
+Учитывай отрицания. Не добавляй общие ассоциации, эпитеты и сведения из своих знаний.
+Если сведений для поля нет, оставь пустой массив.
+Пример: «В клубе Маяк группа Волна играет джаз. Вечер проходит под открытым небом».
+{"artists":["волна"],"genres":["джаз"],"themes":["концерт","под открытым небом"]}
+Данные: ${event}`;
+}
+
 export async function extractEntitiesFromText(
   title: string,
-  description: string
+  description: string,
+  variant: "baseline" | "grounded" = llmConfig.entityExtractionVariant,
+  structured = false
 ): Promise<ExtractedEntities> {
-  const prompt = buildExtractionPrompt(title, description ?? "");
-  const raw = await generateWithOllama(prompt);
+  const prompt = variant === "grounded"
+    ? buildGroundedPrompt(title, description)
+    : buildExtractionPrompt(title, description ?? "");
+  const raw = await generateWithOllama(
+    prompt, variant === "grounded" ? 0 : 0.1, structured ? entitySchema : "json"
+  );
   return parseExtractedEntities(raw);
 }
 

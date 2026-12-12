@@ -13,6 +13,11 @@ import {
   processEventsWithoutEmbeddings,
 } from "../services/processEventEmbeddings";
 import { getEventEmbeddingMeta } from "../services/saveEventEmbeddings";
+import {
+  MAX_LABEL_CANDIDATES,
+  normalizeSimilarityLabel,
+  rankSimilarLabels,
+} from "../services/labelSimilarityService";
 import { supabase } from "../db/supabase";
 
 const router = Router();
@@ -82,6 +87,24 @@ router.get("/llm/embedding/health", async (_req, res) => {
   res.status(health.ok ? 200 : 503).json(health);
 });
 
+router.post("/llm/labels/similarity", async (req, res) => {
+  const label = normalizeSimilarityLabel(req.body?.label);
+  const input: unknown = req.body?.candidates;
+  if (!label || !Array.isArray(input) || !input.length || input.length > MAX_LABEL_CANDIDATES) {
+    return res.status(400).json({ error: "Expected label and 1–20 candidates" });
+  }
+  const candidates = input.map(normalizeSimilarityLabel);
+  if (!candidates.every((candidate) => candidate !== null)) {
+    return res.status(400).json({ error: "Labels must be non-empty strings of up to 100 characters" });
+  }
+  try {
+    res.json(await rankSimilarLabels(label, candidates));
+  } catch (error) {
+    console.error("Label similarity failed:", error);
+    res.status(500).json({ error: "Failed to compare labels" });
+  }
+});
+
 /** Тест эмбеддинга без БД */
 router.post("/llm/embed", async (req, res) => {
   try {
@@ -117,7 +140,7 @@ router.post("/llm/embed/process", async (req, res) => {
   }
 });
 
-/** Извлечение и сохранение сущностей для одного события по UUID */
+/** Извлечение и сохранение сущностей для одного события */
 router.post("/:eventId/entities/extract", async (req, res) => {
   try {
     const { eventId } = req.params;

@@ -21,6 +21,7 @@ Backend для сбора городских мероприятий из [KudaGo
 |------|------------|
 | `LLM_INTEGRATION.md` | Пошаговый журнал интеграции LLM, описание всех эндпоинтов и тест-команды |
 | `EXPERIMENT_RESULTS.md` | Методика и результаты офлайн-эксперимента (ablation, подбор весов, нормировка) |
+| [MODEL_TRAINING.md](MODEL_TRAINING.md) | Подготовка данных, дообучение и проверка Qwen и E5 |
 | `ОТЧЕТ_LLM.md` / `otchet.tex` | Учебный отчёт (Markdown и LaTeX для Overleaf) |
 
 ---
@@ -104,6 +105,7 @@ PORT=3000
 OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_MODEL=qwen2.5:3b
 ENTITY_EXTRACTION_ENABLED=true
+ENTITY_EXTRACTION_VARIANT=baseline
 OLLAMA_REQUEST_DELAY_MS=200
 
 # Эмбеддинги
@@ -142,6 +144,8 @@ npm run build && npm start   # прод
 
 ## API
 
+Swagger UI доступен по `http://localhost:3000/docs`, спецификация OpenAPI для генерации мобильного клиента — по `http://localhost:3000/openapi.json`. Для защищённых методов нажмите **Authorize** и вставьте пользовательский `access_token` из сессии Supabase Auth.
+
 Все защищённые маршруты требуют заголовок `Authorization: Bearer <supabase_jwt>`.
 
 ### Базовые
@@ -158,6 +162,7 @@ npm run build && npm start   # прод
 |-------|-----|----------|
 | GET | `/events/llm/health` | Доступность Ollama и модели |
 | POST | `/events/llm/extract` | Тест извлечения сущностей без БД |
+| POST | `/events/llm/labels/similarity` | Попарная близость меток. Передайте `label` и массив `candidates` из 1–20 строк |
 | POST | `/events/llm/process?limit=5&city=ekb` | Извлечь сущности пакетно |
 | GET | `/events/llm/embedding/health` | Проверка embedding-модели |
 | POST | `/events/llm/embed/process?limit=5&city=ekb` | Сгенерировать эмбеддинги пакетно |
@@ -184,6 +189,21 @@ npm run build && npm start   # прод
 | `npm run tune:weights -- --city=ekb --k=10 --metric=ndcg --norm=all` | Grid-search весов и режима нормировки |
 
 Логика оценки вынесена в `src/scripts/lib/offlineEval.ts` и переиспользует ту же нормировку, что и прод (`recommendationScoringService.normalizeScores`).
+
+## Импорт Timepad
+
+Добавьте `TIMEPAD_API_TOKEN` с правом `view_events` в `events-server/.env`. Запускайте команды из `events-server/`.
+
+```bash
+npm run sync:timepad -- --limit 20 --dry-run
+npm run sync:timepad -- --limit 20 --city "Казань" --city "Новосибирск" --labels
+```
+
+Скрипт запрашивает ближайшие 30 дней и сохраняет офлайн-события в России с непустым описанием. `--city` можно повторить или опустить для запроса без ограничения по городу. `--limit` ограничивает размер ответа Timepad до 100 карточек, после фильтрации записей может быть меньше. `--dry-run` выводит сводку без записи в базу. Обычный запуск записывает события в Supabase, а `--labels` дополнительно размечает карточки без сохранённых меток через локальный Ollama.
+
+Записи Timepad используют `source=timepad` и идентификатор `timepad:<id>`, чтобы числовые ID двух источников не пересекались при обновлении.
+
+Ручная проверка первых восьми карточек и измерения близости их меток описаны в `TIMEPAD_LABEL_AUDIT.md`.
 
 ---
 
@@ -226,6 +246,23 @@ sequenceDiagram
 - Эндпоинты чтения событий (список / одно событие), пагинация и фильтры в `/recommendations`.
 - Вынести запуск пакетной обработки сущностей/эмбеддингов в фоновую задачу (по расписанию после sync).
 - Swagger / OpenAPI, тесты, CI/CD и Docker.
+
+### Разметка описаний и поиск меток
+
+В `events-server/data/entity-labels.jsonl` есть 18 вручную размеченных синтетических описаний. Набор включает отрицания, отменённые события, упоминания площадок и сравнения с другими исполнителями. Десять примеров используются для подбора порога E5, восемь отложены для проверки.
+
+Запускать из `events-server/`:
+
+```bash
+npm run labels -- extraction
+npm run labels -- similarity
+npm run labels -- search data/label-threshold.json "В зале выступит группа с рок-концертом."
+```
+
+- `extraction` сравнивает исходный и экспериментальный промпты Qwen по precision, recall и F1 для каждого поля. Отчёт включает ожидаемые и выданные метки по каждому примеру. Нужен запущенный Ollama с моделью из `OLLAMA_MODEL`. Для пробного запуска сервера с новым промптом задайте `ENTITY_EXTRACTION_VARIANT=grounded`.
+- На отложенных примерах F1 по точному совпадению меток изменился с 0,333 до 0,571 для участников, с 0,571 до 0,800 для жанров и с 0 до 0,133 для тем. У нового промпта больше лишних тем (13 против 8). Варианты написания вроде `stand-up` и `стендап` учитываются как разные метки.
+- `similarity` подбирает порог по micro-F1 на обучающей части и сохраняет локальный `data/label-threshold.json`. Для повторного прогона можно указать новый путь вторым аргументом. Поиск использует порог из этого файла и возвращает жанры и темы из каталога из 13 меток.
+- На отложенной части при пороге 0,843481 получились precision 0,643, recall 0,500 и F1 0,563. Первые три кандидата содержали 15 из 18 правильных меток при precision 0,625. Порог калибрует выход E5. Для дообучения весов нужны реальные описания с проверенной разметкой и отдельная выборка для итоговой оценки.
 
 ---
 

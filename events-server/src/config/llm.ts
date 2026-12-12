@@ -5,6 +5,9 @@ export const llmConfig = {
   ollamaBaseUrl: process.env.OLLAMA_BASE_URL ?? "http://localhost:11434",
   ollamaModel: process.env.OLLAMA_MODEL ?? "qwen2.5:3b",
   entityExtractionEnabled: process.env.ENTITY_EXTRACTION_ENABLED !== "false",
+  entityExtractionVariant: process.env.ENTITY_EXTRACTION_VARIANT === "grounded"
+    ? "grounded" as const
+    : "baseline" as const,
   embeddingModel:
     process.env.EMBEDDING_MODEL ?? "Xenova/multilingual-e5-small",
   /** Пауза между запросами к Ollama (мс), чтобы не перегружать GPU */

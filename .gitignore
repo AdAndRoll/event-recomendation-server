@@ -1,4 +1,5 @@
 .env
 .env.*
 node_modules/
+events-server/data/label-threshold.json
 .DS_Store

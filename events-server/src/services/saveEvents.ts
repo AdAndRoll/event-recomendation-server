@@ -135,7 +135,8 @@ export async function saveEventsToDB(events: any[]) {
 
     .from("events")
 
-    .upsert(mapped, { onConflict: "external_id" });
+    .upsert(mapped, { onConflict: "external_id" })
+    .select("id, external_id");
 
   if (error) {
     console.error("❌ Failed to save events:", error);

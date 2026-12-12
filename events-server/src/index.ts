@@ -17,6 +17,8 @@ import locationRouter from "./routes/location";
 import interactionsRouter from "./routes/interactions";
 import recommendationsRouter from "./routes/recommendations";
 import authRouter from "./routes/auth";
+import docsRouter from "./routes/docs";
+import { openapi } from "./openapi";
 
 app.use("/events", eventsRouter);
 app.use("/users", usersRouter);
@@ -24,9 +26,14 @@ app.use("/location", locationRouter);
 app.use("/interactions", interactionsRouter);
 app.use("/recommendations", recommendationsRouter);
 app.use("/auth", authRouter);
+app.use("/docs", docsRouter);
+app.get("/openapi.json", (_req, res) => res.json(openapi));
 
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST;
 
-app.listen(PORT, () => {
+const onListening = () => {
   console.log(`Server running on port ${PORT}`);
-});
+};
+if (HOST) app.listen(PORT, HOST, onListening);
+else app.listen(PORT, onListening);

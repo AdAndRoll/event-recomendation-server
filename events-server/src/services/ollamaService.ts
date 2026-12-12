@@ -52,16 +52,20 @@ export async function checkOllamaHealth(): Promise<{
   }
 }
 
-export async function generateWithOllama(prompt: string): Promise<string> {
+export async function generateWithOllama(
+  prompt: string,
+  temperature = 0.1,
+  format: "json" | Record<string, unknown> = "json"
+): Promise<string> {
   const { data } = await axios.post<OllamaGenerateResponse>(
     `${llmConfig.ollamaBaseUrl}/api/generate`,
     {
       model: llmConfig.ollamaModel,
       prompt,
       stream: false,
-      format: "json",
+      format,
       options: {
-        temperature: 0.1,
+        temperature,
         num_predict: 512,
       },
     },
