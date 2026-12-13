@@ -25,3 +25,20 @@ export function truncateForEmbedding(text: string, maxChars = 4000): string {
   if (text.length <= maxChars) return text;
   return text.slice(0, maxChars);
 }
+
+export function cleanEventDescription(input: string | null | undefined): string {
+  if (!input) return "";
+
+  const blocks = input
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, " ")
+    .replace(/<\/(?:p|div|li|h[1-6])\s*>|<br\s*\/?>/gi, "\n")
+    .split(/\r?\n/)
+    .map((block) => stripHtml(block)
+      .replace(/Фото\s*:\s*предоставлен[оыа]\s+организатором(?=$|[\s.,;!?])\.?/giu, " ")
+      .replace(/https?:\/\/[^\s<>"«»]+/giu, " ")
+      .replace(/\s+/gu, " ")
+      .trim())
+    .filter(Boolean);
+
+  return [...new Set(blocks)].join("\n");
+}

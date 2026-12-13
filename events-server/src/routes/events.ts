@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { fetchAndSaveKudaGoEvents } from "../services/kudagoService";
 import { checkOllamaHealth } from "../services/ollamaService";
-import { extractEntitiesFromText } from "../services/entityExtractionService";
+import { extractStructuredEntitiesFromText } from "../services/entityExtractionService";
 import { getEventEntities } from "../services/saveEventEntities";
 import {
   processEventEntitiesForEvent,
@@ -59,7 +59,7 @@ router.post("/llm/extract", async (req, res) => {
       return res.status(400).json({ error: "Missing title" });
     }
 
-    const entities = await extractEntitiesFromText(title, description ?? "");
+    const entities = await extractStructuredEntitiesFromText(title, description ?? "");
     res.json({ title, entities });
   } catch (err) {
     console.error("❌ LLM extract failed:", err);

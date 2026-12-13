@@ -2,7 +2,7 @@ import { supabase } from "../db/supabase";
 import { llmConfig } from "../config/llm";
 import {
   entitiesToRows,
-  extractEntitiesFromText,
+  extractStructuredEntitiesFromText,
 } from "./entityExtractionService";
 import {
   deleteEventEntities,
@@ -23,7 +23,7 @@ export async function processEventEntitiesForEvent(
   title: string,
   description: string | null
 ): Promise<{ entitiesCount: number; entities: Awaited<ReturnType<typeof getEventEntities>> }> {
-  const extracted = await extractEntitiesFromText(title, description ?? "");
+  const extracted = await extractStructuredEntitiesFromText(title, description ?? "");
   const rows = entitiesToRows(eventId, extracted);
 
   await deleteEventEntities(eventId);

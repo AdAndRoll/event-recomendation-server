@@ -1,10 +1,10 @@
 import { parseArgs } from "node:util";
 import { supabase } from "../db/supabase";
 import { llmConfig } from "../config/llm";
-import { entitiesToRows, extractEntitiesFromText } from "../services/entityExtractionService";
+import { entitiesToRows, extractStructuredEntitiesFromText } from "../services/entityExtractionService";
 import { checkOllamaHealth, sleep } from "../services/ollamaService";
 import { saveEventEntities } from "../services/saveEventEntities";
-import { stripHtml, truncateForEmbedding } from "../services/textPreprocessing";
+import { cleanEventDescription, stripHtml } from "../services/textPreprocessing";
 
 interface TimepadEvent {
   id: number;
@@ -36,7 +36,7 @@ const citySlugs = new Map([
 function mapEvent(event: TimepadEvent) {
   const city = event.location?.city?.trim();
   const title = stripHtml(event.name);
-  const description = stripHtml(event.description_html) || stripHtml(event.description_short);
+  const description = cleanEventDescription(event.description_html) || cleanEventDescription(event.description_short);
   const start = Date.parse(event.starts_at ?? "");
   const end = Date.parse(event.ends_at ?? "");
   if (event.location?.country !== "Россия" || !city || !title || !description
@@ -136,9 +136,7 @@ async function main() {
     if (labeledIds.has(id)) continue;
     const event = rows.get(external_id)!;
     try {
-      const extracted = await extractEntitiesFromText(
-        event.title, truncateForEmbedding(event.description), "grounded", true
-      );
+      const extracted = await extractStructuredEntitiesFromText(event.title, event.description, "grounded");
       labels += await saveEventEntities(entitiesToRows(id, extracted));
       processed++;
       console.log(JSON.stringify({ external_id, title: event.title, city: event.city, ...extracted }));

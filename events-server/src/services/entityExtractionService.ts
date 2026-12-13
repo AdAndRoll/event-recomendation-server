@@ -1,5 +1,5 @@
 import { generateWithOllama } from "./ollamaService";
-import { stripHtml } from "./textPreprocessing";
+import { cleanEventDescription, stripHtml, truncateForEmbedding } from "./textPreprocessing";
 import { llmConfig } from "../config/llm";
 import type {
   EntityType,
@@ -77,6 +77,8 @@ function buildGroundedPrompt(title: string, description: string): string {
 artists: только названные исполнители, группы, режиссёры, ведущие или спикеры.
 genres: жанры, прямо указанные в тексте или однозначно названные по-русски.
 themes: центральные темы, формат или явно названная аудитория. Используй короткие метки.
+Для мастер-класса укажи его формат и предмет в themes. Жанры произведений, которые участники используют на занятии, не относятся к genres самого события.
+Не превращай детали, варианты организации и общие обещания из анонса в основные метки.
 Пропускай адреса, площадки, спонсоров, персонажей и людей, упомянутых только для сравнения.
 Учитывай отрицания. Не добавляй общие ассоциации, эпитеты и сведения из своих знаний.
 Если сведений для поля нет, оставь пустой массив.
@@ -98,6 +100,19 @@ export async function extractEntitiesFromText(
     prompt, variant === "grounded" ? 0 : 0.1, structured ? entitySchema : "json"
   );
   return parseExtractedEntities(raw);
+}
+
+export function extractStructuredEntitiesFromText(
+  title: string,
+  description: string,
+  variant = llmConfig.entityExtractionVariant
+): Promise<ExtractedEntities> {
+  return extractEntitiesFromText(
+    stripHtml(title),
+    truncateForEmbedding(cleanEventDescription(description)),
+    variant,
+    true
+  );
 }
 
 export function entitiesToRows(
